@@ -43,6 +43,9 @@ function App() {
     "Press Start Listening and begin speaking."
   );
 
+  // rate-limiting state
+  const rateLimitedUntilRef = useRef(0);
+
   async function startCamera() {
     console.log("Start Camera was pressed");
     
@@ -122,6 +125,10 @@ function App() {
     async function requestPrediction() {
       const video = videoRef.current;
 
+      if (Date.now() < rateLimitedUntilRef.current) {
+        return;
+      }
+
       if (
         !video ||
         video.readyState < 2 ||
@@ -157,6 +164,12 @@ function App() {
           body: formData,
         });
 
+        if (response.status === 429) {
+          rateLimitedUntilRef.current = Date.now() + 30000;
+          setStatus("Recognition service is busy. Retrying in 30 seconds...");
+          return;
+        }
+        
         if (!response.ok) {
           throw new Error(`Prediction request failed: ${response.status}`);
         }
