@@ -115,6 +115,7 @@ def predict():
             "letter": None,
             "confidence": 0.0,
             "recognized": False,
+            "candidateLetter": None,
         })
 
     landmarks = result.hand_landmarks[0]
@@ -131,6 +132,7 @@ def predict():
     return jsonify({
         "handDetected": True,
         "letter": predicted_letter if recognized else None,
+        "candidateLetter": predicted_letter,
         "confidence": confidence,
         "recognized": recognized,
     })
