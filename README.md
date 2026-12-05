@@ -28,4 +28,11 @@
       - OpenCV is used to access the webcam   
 
 ## Implementation
-TBD
+The project is implemented as a web-based application. Users are able to access the real-time ASL translator by clicking the website link provided in this repository. The website uses the computer's webcam to capture hand movements and applies computer vision techniques to detect hand landmarks and recognize selected ASL signs. **There are no additional installation or local steps required.**
+
+Users:
+1. Open the website using the provided link:https://real-time-american-sign-language-translator-project-7xvub77c7.vercel.app/
+2. Allow the website to access the webcam.
+3. Position their hand in front of the camera.
+4. Perform one of the supported ASL signs (Finger Spelling)
+5. View the recognized letter or word displayed on the screen. 
