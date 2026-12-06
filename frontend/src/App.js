@@ -1,13 +1,28 @@
 import { useEffect, useRef, useState } from "react";
 import "./App.css";
+import {
+  createHandLandmarker,
+  drawLandmarks,
+  drawMirroredFrame,
+  normalizeLandmarks,
+} from "./handTracking";
 
 const API_URL =
-  process.env.REACT_APP_API_URL || "REACT_APP_API_URL=http://127.0.0.1:5001";
+  process.env.REACT_APP_API_URL || "http://127.0.0.1:5001";
+
+// prediction configuration
+const REQUIRED_STABLE_PREDICTIONS = 3;
+// how often hand landmarks are sent to the API (milliseconds)
+const PREDICTION_INTERVAL_MS = 200;
 
 function App() {
   // camera references
   const videoRef = useRef(null);
   const streamRef = useRef(null);
+  const overlayRef = useRef(null);
+
+  // in-browser hand tracking (MediaPipe runs on the user's computer)
+  const handLandmarkerRef = useRef(null);
 
   // prediction references
   const predictionInProgressRef = useRef(false);
@@ -18,8 +33,6 @@ function App() {
   // speech-recognition reference
   const recognitionRef = useRef(null);
 
-  // prediction configuration
-  const REQUIRED_STABLE_PREDICTIONS = 3;
 
   // connection and camera state
   const [modelConnected, setModelConnected] = useState(false);
@@ -122,16 +135,36 @@ function App() {
       return;
     }
 
-    async function requestPrediction() {
-      const video = videoRef.current;
+    let cancelled = false;
+    let animationFrameId = null;
+    let lastVideoTime = -1;
+    let lastSentAt = 0;
+    let handVisible = false;
+    const mirrorCanvas = document.createElement("canvas");
+    const overlayCanvas = overlayRef.current;
 
-      if (Date.now() < rateLimitedUntilRef.current) {
+    function resetCandidate() {
+      candidateLetterRef.current = "";
+      candidateCountRef.current = 0;
+    }
+
+    function handleNoHand() {
+      if (!handVisible) {
         return;
       }
 
+      handVisible = false;
+      setDetectedLetter("");
+      setConfidence(0);
+      setStatus("Position your hand in view");
+      lastAcceptedLetterRef.current = "";
+      resetCandidate();
+    }
+
+    // Sends the 63 hand-landmark numbers to the API (instead of a photo).
+    async function requestPrediction(features) {
       if (
-        !video ||
-        video.readyState < 2 ||
+        Date.now() < rateLimitedUntilRef.current ||
         predictionInProgressRef.current
       ) {
         return;
@@ -140,28 +173,10 @@ function App() {
       predictionInProgressRef.current = true;
 
       try {
-        const canvas = document.createElement("canvas");
-
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
-
-        const context = canvas.getContext("2d");
-        context.drawImage(video, 0, 0, canvas.width, canvas.height);
-
-        const imageBlob = await new Promise((resolve) => {
-          canvas.toBlob(resolve, "image/jpeg", 0.8);
-        });
-
-        if (!imageBlob) {
-          throw new Error("Unable to capture camera frame");
-        }
-
-        const formData = new FormData();
-        formData.append("image", imageBlob, "camera-frame.jpg");
-
-        const response = await fetch(`${API_URL}/predict`, {
+        const response = await fetch(`${API_URL}/predict-landmarks`, {
           method: "POST",
-          body: formData,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ features }),
         });
 
         if (response.status === 429) {
@@ -169,34 +184,24 @@ function App() {
           setStatus("Recognition service is busy. Retrying in 30 seconds...");
           return;
         }
-        
+
         if (!response.ok) {
           throw new Error(`Prediction request failed: ${response.status}`);
         }
 
         const data = await response.json();
 
-        setModelConnected(true);
-        setConfidence(data.confidence || 0);
-
-        if (!data.handDetected) {
-          setDetectedLetter("");
-          lastAcceptedLetterRef.current = "";
-          setStatus("Position your hand in view");
-
-          candidateLetterRef.current = "";
-          candidateCountRef.current = 0;
-
+        if (cancelled || !handVisible) {
           return;
         }
+
+        setModelConnected(true);
+        setConfidence(data.confidence || 0);
 
         if (!data.recognized || !data.letter) {
           setDetectedLetter("");
           setStatus("Hold the sign steady");
-
-          candidateLetterRef.current = "";
-          candidateCountRef.current = 0;
-
+          resetCandidate();
           return;
         }
 
@@ -231,10 +236,106 @@ function App() {
       }
     }
 
-    const predictionInterval = setInterval(requestPrediction, 500);
+    // Runs MediaPipe on every camera frame, right here in the browser.
+    function trackFrame() {
+      if (cancelled) {
+        return;
+      }
+
+      animationFrameId = requestAnimationFrame(trackFrame);
+
+      const video = videoRef.current;
+      const handLandmarker = handLandmarkerRef.current;
+
+      if (
+        !video ||
+        !handLandmarker ||
+        video.readyState < 2 ||
+        video.currentTime === lastVideoTime
+      ) {
+        return;
+      }
+
+      lastVideoTime = video.currentTime;
+
+      drawMirroredFrame(video, mirrorCanvas);
+      const result = handLandmarker.detectForVideo(
+        mirrorCanvas,
+        performance.now()
+      );
+
+      const landmarks = result.landmarks?.[0];
+
+      if (overlayCanvas) {
+        drawLandmarks(
+          overlayCanvas,
+          landmarks,
+          mirrorCanvas.width,
+          mirrorCanvas.height
+        );
+      }
+
+      if (!landmarks) {
+        handleNoHand();
+        return;
+      }
+
+      if (!handVisible) {
+        handVisible = true;
+        setStatus("Hold the sign steady");
+      }
+
+      const now = performance.now();
+
+      if (now - lastSentAt < PREDICTION_INTERVAL_MS) {
+        return;
+      }
+
+      lastSentAt = now;
+
+      const handedness = result.handedness ?? result.handednesses;
+      const handName = handedness?.[0]?.[0]?.categoryName;
+
+      requestPrediction(normalizeLandmarks(landmarks, handName));
+    }
+
+    async function startTracking() {
+      try {
+        if (!handLandmarkerRef.current) {
+          setStatus("Loading hand tracking...");
+          handLandmarkerRef.current = await createHandLandmarker();
+        }
+      } catch (error) {
+        console.error("Hand tracking error:", error);
+        setStatus("Hand tracking failed to load. Try refreshing the page.");
+        return;
+      }
+
+      if (cancelled) {
+        return;
+      }
+
+      setStatus("Position your hand in view");
+      trackFrame();
+    }
+
+    startTracking();
+
+    // Wake up the API (Render free tier sleeps) as soon as the camera starts.
+    fetch(`${API_URL}/health`)
+      .then((response) => setModelConnected(response.ok))
+      .catch(() => setModelConnected(false));
 
     return () => {
-      clearInterval(predictionInterval);
+      cancelled = true;
+
+      if (animationFrameId !== null) {
+        cancelAnimationFrame(animationFrameId);
+      }
+
+      if (overlayCanvas) {
+        drawLandmarks(overlayCanvas, null, 0, 0);
+      }
     };
   }, [cameraOn]);
 
@@ -524,6 +625,11 @@ function App() {
             autoPlay
             playsInline
             muted
+          />
+
+          <canvas
+            ref={overlayRef}
+            className={cameraOn ? "landmark-overlay" : "landmark-overlay hidden"}
           />
 
           {!cameraOn && (

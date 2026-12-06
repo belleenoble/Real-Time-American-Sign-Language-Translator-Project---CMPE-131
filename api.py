@@ -138,5 +138,48 @@ def predict():
     })
 
 
+FEATURE_COUNT = 21 * 3
+
+
+@app.post("/predict-landmarks")
+def predict_landmarks():
+    """Classify 63 normalized hand-landmark numbers computed in the browser.
+
+    The website runs MediaPipe on the user's computer and sends only the
+    normalized landmarks, so this endpoint skips image decoding and hand
+    detection entirely.
+    """
+    payload = request.get_json(silent=True) or {}
+    features = payload.get("features")
+
+    if not isinstance(features, list) or len(features) != FEATURE_COUNT:
+        return jsonify({
+            "error": f"Expected a list of {FEATURE_COUNT} numbers in 'features'",
+        }), 400
+
+    try:
+        features = np.asarray(features, dtype=np.float32)
+    except (TypeError, ValueError):
+        return jsonify({"error": "Features must all be numbers"}), 400
+
+    if not np.all(np.isfinite(features)):
+        return jsonify({"error": "Features must be finite numbers"}), 400
+
+    probabilities = sign_model.predict_proba([features])[0]
+    best_index = int(np.argmax(probabilities))
+
+    predicted_letter = str(sign_model.classes_[best_index])
+    confidence = float(probabilities[best_index])
+    recognized = confidence >= CONFIDENCE_THRESHOLD
+
+    return jsonify({
+        "handDetected": True,
+        "letter": predicted_letter if recognized else None,
+        "candidateLetter": predicted_letter,
+        "confidence": confidence,
+        "recognized": recognized,
+    })
+
+
 if __name__ == "__main__":
     app.run(debug=True, use_reloader=False, port=5001)
