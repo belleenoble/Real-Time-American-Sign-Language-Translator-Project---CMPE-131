@@ -7,8 +7,9 @@ import {
   normalizeLandmarks,
 } from "./handTracking";
 
-const API_URL =
-  process.env.REACT_APP_API_URL || "http://127.0.0.1:5001";
+const API_URL = (
+  process.env.REACT_APP_API_URL || "http://127.0.0.1:5001"
+).replace(/\/+$/, "");
 
 // prediction configuration
 const REQUIRED_STABLE_PREDICTIONS = 3;
